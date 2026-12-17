@@ -18,19 +18,13 @@ The pill, its click handlers and the SwiftBar plugin each repeat `--scope`, `--w
 
 Done: the default branch is read from the repo, and the README documents the run-title contract or it is a flag.
 
-## 3. A picker other than fuzzel
-
-`--open` and the release prompt call `fuzzel --dmenu` with fuzzel-only flags (`--index`, `--select-index`, `--match-mode`).
-
-- Done: a flag picks the program, and the picker works with at least one other dmenu-compatible launcher.
-
-## 4. Notifications on macOS
+## 3. Notifications on macOS
 
 `--swiftbar` implies `--notify=false`, because a one-shot process has no baseline to tell a new GitHub notification from an old one. Dispatch results already go through `osascript`.
 
 - Done: the seen set is kept between runs, and a new notification pops up once.
 
-## 5. A demo mode
+## 4. A demo mode
 
 The README has no screenshots, because a real poll shows real pull requests.
 

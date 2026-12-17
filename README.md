@@ -1,6 +1,6 @@
 # ghpill
 
-Your GitHub work as one pill on the status bar: a [Waybar](https://github.com/Alexays/Waybar) module with a [fuzzel](https://codeberg.org/dnkl/fuzzel) picker on Linux, and a [SwiftBar](https://swiftbar.app) menu bar item with a dropdown on macOS.
+Your GitHub work as one pill on the status bar: a [Waybar](https://github.com/Alexays/Waybar) module with a [fuzzel](https://codeberg.org/dnkl/fuzzel) or [rofi](https://github.com/davatorium/rofi) picker on Linux, and a [SwiftBar](https://swiftbar.app) menu bar item with a dropdown on macOS.
 
 The pill reads `approved·total` for your open pull requests, followed by a glyph and a count for each thing that is waiting:
 
@@ -17,7 +17,7 @@ A click lists all of it. Picking a row opens the page; a pending apply or releas
 
 - The [GitHub CLI](https://cli.github.com), logged in with `gh auth login`. ghpill has no token of its own: every call goes through `gh`.
 - A [Nerd Font](https://www.nerdfonts.com) in the bar, for the glyphs.
-- Linux: Waybar, `fuzzel`, `notify-send` and `xdg-open`.
+- Linux: Waybar, `fuzzel` or `rofi` 2.x, `notify-send` and `xdg-open`. The rofi menu uses JetBrainsMono Nerd Font.
 - macOS: SwiftBar.
 
 ## Install
@@ -54,6 +54,8 @@ ghpill runs as a daemon that prints one JSON line per poll. A minimal module:
 }
 ```
 
+`--picker=rofi` opens a coloured menu instead of fuzzel's plain list, falling back to fuzzel when rofi is not installed. Its tabs (All, Mine, Reviews, Bots, Runs, Ops, Inbox) each show one kind, with a count; Tab and Shift-Tab switch between them. On All, the long groups (Dependabot, Renovate, grouped review requests, pending applies, unreleased repos, notifications) are one folded row each: Right or Enter unfolds a group in place, Left folds it, and typing also finds rows inside folded groups.
+
 [`examples/waybar/github.jsonc`](examples/waybar/github.jsonc) has a work pill and a personal pill, and [`examples/waybar/style.css`](examples/waybar/style.css) the colours.
 
 `class` is an array: `none` or `found` (an approved pull request exists), plus any of `queued`, `running`, `pending`, `review`, `approval`, `dequeued` and `failed`. GTK breaks ties between equally specific rules by document order, so the order of the rules in `style.css` decides which colour wins. Keep `failed` last.
@@ -70,6 +72,7 @@ Copy [`examples/swiftbar/github-pr.5m.sh`](examples/swiftbar/github-pr.5m.sh) in
 | `--scope`, `--work-owners` | all repos | `--scope=work` keeps repos owned by `--work-owners`, `--scope=personal` keeps the rest. Run one pill of each |
 | `--open` | | Open the picker and exit. Pass the same `--scope` as the pill |
 | `--hide-titles` | | With `--open`, leave out pull requests whose title matches this regexp |
+| `--picker` | `fuzzel` | With `--open`, `fuzzel` or `rofi` |
 | `--hide-empty` | `false` | Print nothing, which hides the pill, when nothing is open or pending |
 | `--notify`, `--notify-reasons` | `true` | Desktop notifications for new GitHub notifications, and which reasons count |
 | `--quiet-review-repos` | | Repos whose review requests count but send no desktop notification |

@@ -6,7 +6,7 @@ One Go binary that puts a user's GitHub state on a status bar. A single poll fee
 
 | Mode | What it does |
 |---|---|
-| Waybar (default) | Long-running daemon. Polls, prints one JSON line per tick for waybar's `custom` module, sleeps. `--open` is the click handler: a one-shot fuzzel picker over the last poll's cache. |
+| Waybar (default) | Long-running daemon. Polls, prints one JSON line per tick for waybar's `custom` module, sleeps. `--open` is the click handler: a one-shot fuzzel or rofi picker over the last poll's cache. |
 | `--swiftbar` | One-shot. Polls once, prints a SwiftBar title and dropdown, exits. SwiftBar re-runs the plugin on the interval in its file name. |
 
 It started as a module in another repo and moved here in November 2026 with a fresh history.
@@ -20,6 +20,7 @@ It started as a module in another repo and moved here in November 2026 with a fr
 - `cmd/ghpill/applies.go`: terraform roots pending apply
 - `cmd/ghpill/releases.go`: unreleased changes
 - `cmd/ghpill/swiftbar.go`: the SwiftBar frame and its callbacks
+- `cmd/ghpill/rofi.go`: the rofi menu (`--picker=rofi`): tabs, folding groups, columns, and the script mode rofi calls back into
 - `internal/waybar/`: the `Waybar` JSON struct
 - `examples/`: a waybar module with its CSS, and a SwiftBar plugin
 - `.goreleaser.yaml`, `.github/workflows/`: builds, packages and releases
@@ -69,9 +70,23 @@ The polling loop writes the current PR list to `$XDG_RUNTIME_DIR/ghpill-<scope>.
 
 - **0 PRs**: does nothing
 - **1 PR**: opens directly via `xdg-open`
-- **Multiple PRs**: presents a fuzzel dmenu for selection, then opens the chosen PR
+- **Multiple PRs**: presents the picker (fuzzel, or rofi with `--picker=rofi`), then opens the chosen PR
 
 Waybar config wires this up via `"on-click": "ghpill --open --scope=<scope>"`; see `examples/waybar/github.jsonc`.
+
+### The rofi menu (`--picker=rofi`)
+
+`--picker` names the program; fuzzel is the default and its path is unchanged. `rofi` falls back to fuzzel when it is not on `PATH`. rofi is not driven as dmenu: one dmenu run cannot fold a row or switch tabs without closing and reopening the window. Instead each tab is a rofi script mode (`-modes "All:ghpill --rofi-tab=All --rofi-dir=… --,Mine:…"`), so rofi's own mode switcher is the tab bar, and a fold is rofi calling ghpill back and redrawing the list in the open window.
+
+- `--open` writes the hide-filtered cache to a snapshot in a private directory under `$XDG_RUNTIME_DIR`, starts rofi, and waits. Every call rofi makes reads that snapshot, so the daemon's next tick cannot move rows under the cursor, and a section index stays a stable row identity for the whole menu.
+- Each row's `info` is `i:<section>:<item>` or, for a folded group, `g:<section>`. The text rofi passes back is ignored; `info` is resolved against the snapshot.
+- Picking an item writes its `info` to a `pick` file and prints nothing, which closes rofi. `--open` then resolves it and acts exactly as on a fuzzel pick (`act`), so dispatches and the release prompt run after the menu has closed. The release prompt is a second `rofi -dmenu` in the same frame.
+- Right and Left are `kb-custom-1`/`-2` (`ROFI_RETV` 10 and 11); the cursor keys move to Ctrl+f and Ctrl+b. Tab and Shift-Tab are `kb-mode-next`/`-previous`. The groups unfolded on All travel in `ROFI_DATA`.
+- rofi applies `keep-selection` and `keep-filter` from the output *before* an action, not the one after, so every output sets both. `new-selection` from the new output then puts the cursor on the group row.
+- A tab's button label is its script's `prompt`, so the prompt carries the tab name and count, and the "GitHub >" before the entry is a theme textbox (`textbox-prompt`).
+- A folded row's `meta` holds the plain text of the rows it hides, and a heading's the text of its section, so typing keeps both on screen. Text from GitHub has control characters replaced (a newline would split a row, `\0` and `\x1f` start rofi's row options) and is Pango-escaped; `meta` is matched, never rendered, so it is not escaped.
+- Headings are `nonselectable`, which rofi honours on Enter but not on cursor movement: the cursor can rest on a heading.
+- The rows are columns in a monospace font: glyph, reference, title, suffix, age. The reference (up to 32) and suffix (up to 34) columns are sized over a tab's rows, folded ones included, so unfolding never moves a column. rofi fixes the window's width when it starts, so one row width serves every tab: the widest tab's columns plus its longest title (24 to 80 characters), and never narrower than the hint and the tab bar. Each tab's title column takes what is left. The window is that many `ch` plus padding, capped at 95% of the screen; past the cap rofi cuts rows from the right, because its middle ellipsis is dmenu-only. The owner is dropped from references when one owner covers the whole snapshot. The colours are Catppuccin Macchiato, in `palette`.
 
 `--hide-titles=<regexp>` leaves PRs and review requests whose title matches out of the picker, along with notifications about them (otherwise a hidden PR's `author` notification would fall through to the Notifications group). The prompt says how many were hidden. Left-click passes it to skip mass-produced PRs (`Sync labels`); right-click doesn't, and shows everything. The pill text and tooltip are not filtered.
 
@@ -155,7 +170,7 @@ Optional fifth state, off by default, for the listed repos, released by dispatch
 - **Which repos:** an explicit list, not discovered. Discovering "repos whose release workflow you have dispatched" picks up a repo released once and not wanted on the pill. The listed repos are also unioned into the runs watch set, so a release you dispatch shows as running and, if it breaks, as failed.
 - **Pending:** the highest semver among the latest 20 non-draft, non-prerelease releases, compared `<tag>...main`. Commits whose files are all under `.github/` or `.claude/`, or are markdown, don't count: the released artifact is unchanged, so CODEOWNERS and CI-only commits don't ask for a release. A truncated file list (300) counts. A repo with a release run in flight is skipped, as with applies.
 - **Version:** patch, minor for any `feat`, major for any `!`, read from conventional-commit subjects with or without a leading `[TICKET]` (`[SITE-205] feat(ui): …`). Only a suggestion: people do ship a `feat` as a patch.
-- **Picking a row** opens a second fuzzel prompt (`--match-mode=exact`) listing the suggested version, the other two bumps and the compare page; typing a version that matches nothing dispatches that instead. There is no environment gate behind a release, unlike apply, so the row never dispatches on its own, and a lone release row doesn't take the single-item shortcut.
+- **Picking a row** opens a second prompt, in fuzzel (`--match-mode=exact`) or rofi as the menu was, listing the suggested version, the other two bumps and the compare page; typing a version that matches nothing dispatches that instead. There is no environment gate behind a release, unlike apply, so the row never dispatches on its own, and a lone release row doesn't take the single-item shortcut.
 - A repo whose poll fails serves its last answer, so a transient error doesn't drop the row and re-notify on the next tick. Notifications are keyed on repo and tag.
 
 `--release-dry-run` prints each listed repo's verdict and reason.
