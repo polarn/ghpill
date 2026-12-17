@@ -5,8 +5,8 @@
     "restart-interval": 1,
     "return-type": "json",
     "exec": "ghpill --interval 60 --scope=work --work-owners=acme-io,acme-internal --apply-repo=acme-internal/terraform --release-repos=acme-internal/api,acme-internal/web --hide-empty",
-    "on-click": "ghpill --open --scope=work --hide-titles='Sync labels'",
-    "on-click-right": "ghpill --open --scope=work"
+    "on-click": "ghpill --open --picker=rofi --scope=work --hide-titles='Sync labels'",
+    "on-click-right": "ghpill --open --picker=rofi --scope=work"
   },
   "custom/github#personal": {
     "format": "\uf015 {text}",
@@ -14,7 +14,7 @@
     "restart-interval": 1,
     "return-type": "json",
     "exec": "ghpill --interval 120 --scope=personal --work-owners=acme-io,acme-internal --runs=false --hide-empty",
-    "on-click": "ghpill --open --scope=personal",
-    "on-click-right": "ghpill --open --scope=personal"
+    "on-click": "ghpill --open --picker=rofi --scope=personal",
+    "on-click-right": "ghpill --open --picker=rofi --scope=personal"
   }
 }

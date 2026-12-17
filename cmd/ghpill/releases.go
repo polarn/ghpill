@@ -286,12 +286,15 @@ func chosenVersion(out string) (string, bool) {
 	return fields[0], true
 }
 
-func chooseRelease(p PendingRelease) {
+func chooseRelease(p PendingRelease, picker string) {
 	labels, compare := releaseChoices(p)
 	cmd := exec.Command("fuzzel", "--dmenu", "--match-mode=exact",
 		fmt.Sprintf("--width=%d", pickerWidth/2), fmt.Sprintf("--lines=%d", len(labels)),
 		"--placeholder=pick a version, or type one",
 		"--prompt", fmt.Sprintf("Release %s > ", p.Repo))
+	if picker == pickerRofi {
+		cmd = rofiReleaseCommand(p)
+	}
 	cmd.Stdin = strings.NewReader(strings.Join(labels, "\n"))
 	out, err := cmd.Output()
 	if err != nil {

@@ -121,6 +121,9 @@ func main() {
 	var openRunID int64
 	var dispatchApplyRoots string
 	var dispatchReleaseSpec string
+	var pickerName string
+	var rofiTabName string
+	var rofiDir string
 	flag.StringVar(&swiftbarFont, "swiftbar-font", "JetBrainsMono Nerd Font",
 		"With --swiftbar, the font of the title and rows; it must carry the Nerd Font glyphs")
 	flag.IntVar(&swiftbarWidth, "swiftbar-width", 100,
@@ -131,6 +134,10 @@ func main() {
 		"Dispatch the apply of these comma-separated cached pending roots and exit")
 	flag.StringVar(&dispatchReleaseSpec, "dispatch-release", "",
 		"Dispatch the cached pending release named owner/repo@version and exit")
+	flag.StringVar(&pickerName, "picker", "fuzzel",
+		"With --open, the menu program: fuzzel, or rofi for a coloured menu with tabs and folding groups; fuzzel when rofi is not installed")
+	flag.StringVar(&rofiTabName, "rofi-tab", "", "Internal: the rofi menu calls ghpill back with this to draw a tab")
+	flag.StringVar(&rofiDir, "rofi-dir", "", "Internal: the rofi menu's working directory, with --rofi-tab")
 	flag.IntVar(&interval, "interval", 120, "Interval of polling in seconds")
 	flag.StringVar(&scopeName, "scope", "",
 		"work or personal: keep only repos owned by --work-owners, or only the rest (empty keeps everything). Also names the --open cache")
@@ -202,7 +209,16 @@ func main() {
 		log.Fatalf("--scope must be work or personal, got %q", scopeName)
 	}
 
+	if rofiTabName != "" {
+		rofiScript(rofiDir, rofiTabName)
+		return
+	}
+
 	if open {
+		picker, err := choosePicker(pickerName, exec.LookPath)
+		if err != nil {
+			log.Fatalf("--picker: %s", err)
+		}
 		var hide *regexp.Regexp
 		if hideTitles != "" {
 			re, err := regexp.Compile(hideTitles)
@@ -211,7 +227,7 @@ func main() {
 			}
 			hide = re
 		}
-		openPRs(sc.name, hide)
+		openPRs(sc.name, hide, picker)
 		return
 	}
 
@@ -952,6 +968,8 @@ type item struct {
 	// A labelled rule introducing a group. dmenu has no notion of an inert
 	// line, so selecting one re-opens the picker instead of acting.
 	divider bool
+	// The same row split into columns, for the rofi menu.
+	cols rowCols
 }
 
 // section is one group of rows. title labels the divider drawn above the
@@ -962,6 +980,7 @@ type section struct {
 	items    []item
 	labelled bool
 	bulk     bool
+	kind     tabKind
 }
 
 // row lays an entry out as glyph, a right-aligned age column, then the text.
@@ -1012,10 +1031,10 @@ func divider(title string) string {
 		strings.Repeat("─", lead), title, strings.Repeat("─", tail))
 }
 
-// openPRs opens a fuzzel picker that merges the cached open PRs with any
+// openPRs opens the picker (fuzzel, or rofi with --picker=rofi), which merges the cached open PRs with any
 // unread notifications, workflow runs and roots pending apply. Selecting an
 // entry opens the relevant URL in the default browser.
-func openPRs(scope string, hide *regexp.Regexp) {
+func openPRs(scope string, hide *regexp.Regexp, picker string) {
 	cache, err := readPRCache(scope)
 	if err != nil {
 		log.Printf("No cached items: %s", err)
@@ -1043,24 +1062,34 @@ func openPRs(scope string, hide *regexp.Regexp) {
 		return
 	}
 
-	for {
-		it, ok := pick(items, prompt)
-		if !ok {
-			return // cancelled, or typed something that matched nothing
-		}
-		if it.divider {
-			continue
-		}
-		if it.dispatch != nil {
-			dispatchApplies(it.dispatch)
+	var it item
+	if picker == pickerRofi {
+		var ok bool
+		if it, ok = pickRofi(scope, cache, hidden); !ok {
 			return
 		}
-		if it.release != nil {
-			chooseRelease(*it.release)
-			return
+	} else {
+		for {
+			var ok bool
+			if it, ok = pick(items, prompt); !ok {
+				return // cancelled, or typed something that matched nothing
+			}
+			if !it.divider {
+				break
+			}
 		}
+	}
+	act(it, picker)
+}
+
+func act(it item, picker string) {
+	switch {
+	case it.dispatch != nil:
+		dispatchApplies(it.dispatch)
+	case it.release != nil:
+		chooseRelease(*it.release, picker)
+	default:
 		openItem(it.url, it.dismiss)
-		return
 	}
 }
 
@@ -1120,8 +1149,8 @@ func pickerSections(cache PRCache, width int) []section {
 	// instead of a tail hung past the window's edge.
 	reasons, loose := foldNotifications(cache.All, cache.Reviews, cache.Notifications)
 
-	prs := section{title: "Pull requests"}
-	drafts := section{title: "Drafts", labelled: true}
+	prs := section{title: "Pull requests", kind: tabMine}
+	drafts := section{title: "Drafts", labelled: true, kind: tabMine}
 	for _, pr := range cache.All {
 		prefix := "○"
 		switch {
@@ -1137,6 +1166,7 @@ func pickerSections(cache PRCache, width int) []section {
 		suffix += commentsSuffix(pr.Comments) + reasons[pr.URL]
 		it := newItem(prefix, parseGHTime(pr.CreatedAt), fitText(width, prHead(pr), pr.Title, suffix))
 		it.url = pr.URL
+		it.cols = prCols(pr, prefix, reasons[pr.URL])
 		if pr.IsDraft {
 			drafts.items = append(drafts.items, it)
 		} else {
@@ -1147,11 +1177,12 @@ func pickerSections(cache PRCache, width int) []section {
 	reviewItem := func(r ReviewRequest, head, middle string) item {
 		it := newItem(r.Glyph(), parseGHTime(r.UpdatedAt), fitText(width, head, middle, r.Suffix()+reasons[r.URL]))
 		it.url = r.URL
+		it.cols = reviewCols(r, head, middle, reasons[r.URL])
 		return it
 	}
-	reviews := section{title: "Review requested"}
-	deps := section{title: "Dependabot", bulk: true}
-	renovate := section{title: "Renovate", bulk: true}
+	reviews := section{title: "Review requested", kind: tabReviews}
+	deps := section{title: "Dependabot", bulk: true, kind: tabBots}
+	renovate := section{title: "Renovate", bulk: true, kind: tabBots}
 	var people []ReviewRequest
 	for _, r := range cache.Reviews {
 		switch {
@@ -1169,7 +1200,7 @@ func pickerSections(cache PRCache, width int) []section {
 	}
 	var grouped []section
 	for _, g := range groups {
-		s := section{title: g.title, labelled: true, bulk: true}
+		s := section{title: g.title, labelled: true, bulk: true, kind: tabReviews}
 		for _, r := range g.reqs {
 			head, middle := g.row(r)
 			s.items = append(s.items, reviewItem(r, head, middle))
@@ -1177,7 +1208,7 @@ func pickerSections(cache PRCache, width int) []section {
 		grouped = append(grouped, s)
 	}
 
-	runs := section{title: "Workflow runs"}
+	runs := section{title: "Workflow runs", kind: tabRuns}
 	for _, r := range cache.Runs {
 		// The run ID tells two runs of the same workflow apart at a glance.
 		// It is no longer load-bearing — selection goes by index, not by
@@ -1199,36 +1230,41 @@ func pickerSections(cache PRCache, width int) []section {
 		it := newItem(prefix, r.When(), fitText(width, fmt.Sprintf("[%s] ", r.Repo),
 			r.Title(), suffix+fmt.Sprintf(" #%d", r.ID)))
 		it.url, it.dismiss = r.HTMLURL, dismiss
+		it.cols = runCols(r, cache.Runs)
 		runs.items = append(runs.items, it)
 	}
 
-	applies := section{title: "Needs terraform apply", bulk: true}
+	applies := section{title: "Needs terraform apply", bulk: true, kind: tabOps}
 	for _, p := range cache.Pending {
 		it := newItem(glyphApply, parseGHTime(p.NewestWhen), fitText(width, fmt.Sprintf("[%s] ", p.Repo), p.Root,
 			fmt.Sprintf(" · needs apply (%d commit(s))", p.Commits)))
 		it.url, it.dispatch = p.CompareURL, []PendingRoot{p}
+		it.cols = applyCols(p)
 		applies.items = append(applies.items, it)
 	}
 	if n := len(cache.Pending); n > 1 {
 		it := newItem(glyphApply, time.Time{},
 			fmt.Sprintf("[%s] all %d roots · dispatch every apply", cache.Pending[0].Repo, n))
 		it.dispatch = cache.Pending
+		it.cols = applyAllCols(cache.Pending)
 		applies.items = append(applies.items, it)
 	}
 
-	releases := section{title: "Unreleased", bulk: true}
+	releases := section{title: "Unreleased", bulk: true, kind: tabOps}
 	for _, p := range cache.Releases {
 		it := newItem(glyphRelease, parseGHTime(p.NewestWhen), fitText(width, fmt.Sprintf("[%s] ", p.Repo),
 			fmt.Sprintf("%d commit(s) since %s", p.Commits, p.LastTag), " · release "+p.Next()))
 		it.url, it.release = p.CompareURL, &p
+		it.cols = releaseCols(p)
 		releases.items = append(releases.items, it)
 	}
 
-	notifs := section{title: "Notifications", bulk: true}
+	notifs := section{title: "Notifications", bulk: true, kind: tabInbox}
 	for _, n := range loose {
 		it := newItem("󰂜", parseGHTime(n.UpdatedAt), fitText(width,
 			fmt.Sprintf("[%s] [%s] ", n.Reason, n.Repository.FullName), n.Subject.Title, ""))
 		it.url = subjectWebURL(n)
+		it.cols = notificationCols(n)
 		notifs.items = append(notifs.items, it)
 	}
 
