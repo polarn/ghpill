@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -372,3 +375,58 @@ func TestFuzzelRowsCarryNoMarkup(t *testing.T) {
 		t.Errorf("first fuzzel row = %q", got)
 	}
 }
+
+var markupTag = regexp.MustCompile(`<[^>]*>`)
+
+func visibleWidth(markup string) int {
+	s := markupTag.ReplaceAllString(markup, "")
+	s = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(s)
+	return len([]rune(s))
+}
+
+func TestRofiWidth(t *testing.T) {
+	long := rofiFixture()
+	long.All[0].Title = strings.Repeat("a", 100)
+	long.All[1].Title = strings.Repeat("b", 78)
+	m := newRofiMenu(long, 0)
+
+	for _, tab := range m.tabs {
+		unfolded := map[int]bool{}
+		for _, si := range tab.sections {
+			unfolded[si] = true
+		}
+		rows, groups := m.view(tab, unfolded)
+		for i, r := range rows {
+			if r.heading || slices.Contains(slices.Collect(maps.Values(groups)), i) {
+				continue
+			}
+			if got := visibleWidth(r.text); got != m.cols {
+				t.Errorf("%s row %d is %d wide, want %d: the age column would not line up", tab.name, i, got, m.cols)
+			}
+		}
+	}
+
+	all := m.tabs[0]
+	w := m.widths(all)
+	if title := m.cols - w.fixed(2); title != maxTitle {
+		t.Errorf("an indented title on All gets %d characters, want the cap of %d", title, maxTitle)
+	}
+	rows, _ := m.view(all, nil)
+	if !strings.Contains(rows[1].text, strings.Repeat("a", maxTitle-1)+"…") {
+		t.Errorf("a 100-character title is not cut at %d: %q", maxTitle, visibleText(rows[1].text))
+	}
+	if !slices.ContainsFunc(rows, func(r rofiRow) bool { return strings.Contains(visibleText(r.text), strings.Repeat("b", 78)+" ") }) {
+		t.Error("a 78-character title is cut")
+	}
+
+	short := newRofiMenu(PRCache{All: []PR{{Title: "Fix typo", URL: "u/1", Number: 1,
+		Repository: Repository{NameWithOwner: "acme-internal/api"}}}}, 0)
+	if short.cols >= m.cols || short.cols > 64 {
+		t.Errorf("a menu of short titles is %d wide, the long one %d", short.cols, m.cols)
+	}
+	if got := windowWidth(150); got != "calc( ( 150ch + 44px ) min 95% )" {
+		t.Errorf("windowWidth(150) = %q", got)
+	}
+}
+
+func visibleText(markup string) string { return markupTag.ReplaceAllString(markup, "") }

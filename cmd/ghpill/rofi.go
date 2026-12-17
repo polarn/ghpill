@@ -46,9 +46,12 @@ var palette = struct {
 	green: "#a6da95", yellow: "#eed49f", peach: "#f5a97f", red: "#ed8796",
 }
 
-// rofiWidth is the row width in characters that fills the 1130px window at
-// 12pt.
-const rofiWidth = 104
+// The title column takes the longest title in the menu, up to maxTitle
+// characters, and the window is as wide as the widest tab's rows need.
+const (
+	maxTitle = 80
+	minTitle = 24
+)
 
 type tabKind int
 
@@ -332,6 +335,7 @@ type rofiMenu struct {
 	tabs     []rofiTab
 	hidden   int
 	oneOwner bool
+	cols     int // row width in characters, the same in every tab
 }
 
 func newRofiMenu(cache PRCache, hidden int) rofiMenu {
@@ -346,7 +350,34 @@ func newRofiMenu(cache PRCache, hidden int) rofiMenu {
 		}
 	}
 	m.oneOwner = len(owners) <= 1
+	m.cols = m.width()
 	return m
+}
+
+// width is the row width every tab is drawn at: wide enough for the widest
+// tab's columns with its longest title, and for the hint and the tab bar,
+// since rofi fixes the window's width when it starts.
+func (m rofiMenu) width() int {
+	cols := len([]rune(plainText(m.hint(m.tabs[0]))))
+	bar := 0
+	for _, t := range m.tabs {
+		bar += len([]rune(fmt.Sprintf("%s %d", t.name, t.count))) + 3
+	}
+	cols = max(cols, bar)
+	for _, tab := range m.tabs {
+		title, indent := 0, 0
+		for _, si := range tab.sections {
+			if tab.kind == 0 && m.secs[si].bulk {
+				indent = 2
+			}
+			for _, it := range m.secs[si].items {
+				title = max(title, len([]rune(it.cols.title)))
+			}
+		}
+		title = min(max(title, minTitle), maxTitle)
+		cols = max(cols, m.widths(tab).fixed(indent)+title)
+	}
+	return cols
 }
 
 func (m rofiMenu) ref(c rowCols) string {
@@ -377,14 +408,21 @@ func (m rofiMenu) widths(tab rofiTab) widths {
 	return w
 }
 
+// fixed is what a row spends on everything but its title: the indent, glyph,
+// reference, suffix, age and the gaps between them.
+func (w widths) fixed(indent int) int {
+	n := indent + 2 + w.ref + 2 + 2 + ageWidth
+	if w.suffix > 0 {
+		n += w.suffix + 2
+	}
+	return n
+}
+
 const ageWidth = 4
 
 func (m rofiMenu) row(it item, w widths, indent int) string {
 	c := it.cols
-	titleWidth := rofiWidth - indent - 2 - w.ref - 2 - w.suffix - 2 - ageWidth
-	if w.suffix > 0 {
-		titleWidth -= 2
-	}
+	titleWidth := m.cols - w.fixed(indent)
 	var b strings.Builder
 	b.WriteString(strings.Repeat(" ", indent))
 	b.WriteString(fg(c.glyphColour, it.glyph) + " ")
@@ -656,12 +694,16 @@ func (m rofiMenu) step(tab rofiTab, retv int, info, data string) rofiReply {
 	return rofiReply{rows: rows, unfolded: unfolded, selection: sel}
 }
 
-func (m rofiMenu) message(tab rofiTab) string {
+func (m rofiMenu) hint(tab rofiTab) string {
 	hint := "Tab switches tabs"
 	if tab.kind == 0 && slices.ContainsFunc(m.secs, func(s section) bool { return s.bulk }) {
 		hint = "→ unfolds a group, ← folds it · typing also finds what is folded · " + hint
 	}
-	return fg(palette.overlay0, hint)
+	return hint
+}
+
+func (m rofiMenu) message(tab rofiTab) string {
+	return fg(palette.overlay0, m.hint(tab))
 }
 
 func writeRofiReply(w io.Writer, m rofiMenu, tab rofiTab, r rofiReply) {
@@ -752,7 +794,7 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func rofiTheme(prompt string, tabs bool) string {
+func rofiTheme(prompt string, tabs bool, width string) string {
 	p := palette
 	children := "inputbar, message, listview"
 	input := "prompt, entry"
@@ -762,7 +804,7 @@ func rofiTheme(prompt string, tabs bool) string {
 	}
 	return strings.Join([]string{
 		`* { font: "JetBrainsMono Nerd Font 12"; background-color: transparent; text-color: ` + p.text + `; }`,
-		`window { width: 1130px; background-color: ` + p.base + `de; border: 2px; border-color: ` + p.mauve + `; border-radius: 10px; padding: 12px; }`,
+		`window { width: ` + width + `; background-color: ` + p.base + `de; border: 2px; border-color: ` + p.mauve + `; border-radius: 10px; padding: 12px; }`,
 		`mainbox { spacing: 8px; children: [ ` + children + ` ]; }`,
 		`inputbar { spacing: 8px; padding: 2px 6px; children: [ ` + input + ` ]; }`,
 		`prompt, textbox-prompt { text-color: ` + p.lavender + `; }`,
@@ -817,7 +859,7 @@ func rofiArgs(exe, dir string, m rofiMenu) ([]string, error) {
 		}
 	}
 	args := []string{"-no-config", "-modes", strings.Join(modes, ","), "-show", m.tabs[0].name,
-		"-selected-row", strconv.Itoa(first), "-theme-str", rofiTheme(rofiPrompt(m.hidden), true)}
+		"-selected-row", strconv.Itoa(first), "-theme-str", rofiTheme(rofiPrompt(m.hidden), true, windowWidth(m.cols))}
 	return append(args, rofiKeys...), nil
 }
 
@@ -864,9 +906,15 @@ func pickRofi(scope string, cache PRCache, hidden int) (item, bool) {
 	return m.rofiPick(string(pick))
 }
 
+// windowWidth fits rows of cols characters: the window's padding and border,
+// the row's padding and a little slack, and never more than 95% of the screen.
+func windowWidth(cols int) string {
+	return fmt.Sprintf("calc( ( %dch + 44px ) min 95%% )", cols)
+}
+
 func rofiReleaseCommand(p PendingRelease) *exec.Cmd {
 	return exec.Command(pickerRofi, "-dmenu", "-no-config", "-i",
 		"-p", fmt.Sprintf("Release %s >", p.Repo),
 		"-mesg", fg(palette.overlay0, "pick a version, or type one"),
-		"-theme-str", rofiTheme("", false))
+		"-theme-str", rofiTheme("", false, "1130px"))
 }
