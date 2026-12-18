@@ -15,6 +15,7 @@ func swiftBarLines(t *testing.T, cache PRCache) []string {
 		title:    "1·2",
 		sections: pickerSections(cache, 100),
 		font:     "JetBrainsMono Nerd Font",
+		width:    100,
 		self:     "/plugins/github-work.2m.sh",
 		scope:    "work",
 	})
@@ -83,6 +84,46 @@ func TestSwiftBarLayout(t *testing.T) {
 	}
 	if last := lines[len(lines)-1]; last != "Refresh now | refresh=true" {
 		t.Errorf("frame ends with %q", last)
+	}
+}
+
+func TestSwiftBarRowContext(t *testing.T) {
+	const botTitle = "chore(deps): bump the docker group across 8 directories with 5 updates"
+	bot := ReviewRequest{Title: botTitle, URL: "https://github.com/acme-internal/container-images/pull/290", Number: 290,
+		Repo: "acme-internal/container-images", Author: "dependabot", Teams: []string{"platform", "surface", "validation-engine"}}
+	const longTitle = `Say "hi" to the MCP connector's sign-in with an Olympus token from the dogfood triage ledger`
+	person := ReviewRequest{Title: longTitle, URL: "https://github.com/acme-internal/olympus/pull/7", Number: 7,
+		Repo: "acme-internal/olympus", Author: "octocat", Teams: []string{"platform"}}
+	pr := PR{Title: "one", URL: "https://github.com/acme-internal/r/pull/1", Number: 1}
+	pr.Repository.NameWithOwner = "acme-internal/r"
+	n := Notification{ID: "1", Reason: "review_requested"}
+	n.Repository.FullName = bot.Repo
+	n.Subject.Type = "PullRequest"
+	n.Subject.URL = "https://api.github.com/repos/acme-internal/container-images/pulls/290"
+
+	lines := swiftBarLines(t, PRCache{All: []PR{pr}, Reviews: []ReviewRequest{bot, person}, Notifications: []Notification{n}})
+
+	row, params, _ := strings.Cut(lineWith(t, lines, "docker group"), " | ")
+	if want := "--" + glyphDependabot + " container-images#290  bump the docker group across 8 directories with 5 updates " +
+		glyphNotif; row != want {
+		t.Errorf("bot row = %q, want %q", row, want)
+	}
+	if want := `tooltip="container-images#290  ` + botTitle +
+		` · for platform, surface, validation-engine · unread: review requested"`; !strings.Contains(params, want) {
+		t.Errorf("bot row's tooltip does not hold its teams and reason: %q", params)
+	}
+
+	row, params, _ = strings.Cut(lineWith(t, lines, "octocat"), " | ")
+	if !strings.HasPrefix(row, glyphReview+" olympus#7  Say \"hi\"") || !strings.HasSuffix(row, "… · octocat · for platform") {
+		t.Errorf("human row does not keep its author and teams after a cut title: %q", row)
+	}
+	if !strings.Contains(params, `tooltip="olympus#7  Say 'hi' to the MCP connector's sign-in`) {
+		t.Errorf("cut title's tooltip is missing or carries a quote: %q", params)
+	}
+
+	if row, params, _ := strings.Cut(lineWith(t, lines, "r#1"), " | "); !strings.HasPrefix(row, "○ r#1        one") ||
+		strings.Contains(params, "tooltip=") {
+		t.Errorf("short PR row is not padded to the section's reference, or has a tooltip: %q | %q", row, params)
 	}
 }
 

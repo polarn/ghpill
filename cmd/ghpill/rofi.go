@@ -120,6 +120,19 @@ type rowCols struct {
 	title       string
 	titleColour string
 	suffix      []span
+	teams       string
+	reasons     []string
+}
+
+func (c rowCols) spans() []span {
+	out := slices.Clone(c.suffix)
+	if c.teams != "" {
+		out = append(out, span{c.teams, palette.overlay1})
+	}
+	for _, r := range c.reasons {
+		out = append(out, span{glyphNotif + " " + r, palette.peach})
+	}
+	return out
 }
 
 func splitOwner(repo string) (owner, name string) {
@@ -130,11 +143,11 @@ func splitOwner(repo string) (owner, name string) {
 }
 
 // notifReasons recovers the reasons foldNotifications hung on a row.
-func notifReasons(folded string) []span {
-	var out []span
+func notifReasons(folded string) []string {
+	var out []string
 	for f := range strings.FieldsSeq(folded) {
 		if f != glyphNotif {
-			out = append(out, span{glyphNotif + " " + f, palette.peach})
+			out = append(out, f)
 		}
 	}
 	return out
@@ -185,7 +198,7 @@ func prCols(pr PR, glyph, reasons string) rowCols {
 	case pr.Comments > 1:
 		c.suffix = append(c.suffix, span{fmt.Sprintf("%d comments", pr.Comments), palette.overlay1})
 	}
-	c.suffix = append(c.suffix, notifReasons(reasons)...)
+	c.reasons = notifReasons(reasons)
 	return c
 }
 
@@ -201,9 +214,9 @@ func reviewCols(r ReviewRequest, head, middle, reasons string) rowCols {
 		c.suffix = append(c.suffix, span{r.Author, palette.overlay1})
 	}
 	if len(r.Teams) > 0 {
-		c.suffix = append(c.suffix, span{"for " + strings.Join(r.Teams, ", "), palette.overlay1})
+		c.teams = "for " + strings.Join(r.Teams, ", ")
 	}
-	c.suffix = append(c.suffix, notifReasons(reasons)...)
+	c.reasons = notifReasons(reasons)
 	return c
 }
 
@@ -341,15 +354,7 @@ type rofiMenu struct {
 func newRofiMenu(cache PRCache, hidden int) rofiMenu {
 	m := rofiMenu{secs: pickerSections(cache, rowTextWidth), hidden: hidden}
 	m.tabs = rofiTabs(m.secs)
-	owners := map[string]bool{}
-	for _, s := range m.secs {
-		for _, it := range s.items {
-			if it.cols.owner != "" {
-				owners[it.cols.owner] = true
-			}
-		}
-	}
-	m.oneOwner = len(owners) <= 1
+	m.oneOwner = oneOwner(m.secs)
 	m.cols = m.width()
 	return m
 }
@@ -380,15 +385,31 @@ func (m rofiMenu) width() int {
 	return cols
 }
 
-func (m rofiMenu) ref(c rowCols) string {
-	if m.oneOwner || c.owner == "" {
+func oneOwner(secs []section) bool {
+	owners := map[string]bool{}
+	for _, s := range secs {
+		for _, it := range s.items {
+			if it.cols.owner != "" {
+				owners[it.cols.owner] = true
+			}
+		}
+	}
+	return len(owners) <= 1
+}
+
+func (c rowCols) fullRef(oneOwner bool) string {
+	if oneOwner || c.owner == "" {
 		return c.ref
 	}
 	return c.owner + "/" + c.ref
 }
 
+func (m rofiMenu) ref(c rowCols) string {
+	return c.fullRef(m.oneOwner)
+}
+
 func (m rofiMenu) plain(it item) string {
-	return plainText(strings.Join([]string{m.ref(it.cols), it.cols.title, joinSpans(it.cols.suffix)}, " "))
+	return plainText(strings.Join([]string{m.ref(it.cols), it.cols.title, joinSpans(it.cols.spans())}, " "))
 }
 
 // widths sizes the reference and suffix columns to the longest in the tab,
@@ -400,7 +421,7 @@ func (m rofiMenu) widths(tab rofiTab) widths {
 	for _, si := range tab.sections {
 		for _, it := range m.secs[si].items {
 			w.ref = max(w.ref, len([]rune(m.ref(it.cols))))
-			w.suffix = max(w.suffix, len([]rune(joinSpans(it.cols.suffix))))
+			w.suffix = max(w.suffix, len([]rune(joinSpans(it.cols.spans()))))
 		}
 	}
 	w.ref = min(w.ref, 32)
@@ -437,7 +458,7 @@ func (m rofiMenu) row(it item, w widths, indent int) string {
 	b.WriteString(fg(c.titleColour, title) + strings.Repeat(" ", titleWidth-len([]rune(title))+2))
 	if w.suffix > 0 {
 		used := 0
-		for i, s := range c.suffix {
+		for i, s := range c.spans() {
 			if i > 0 {
 				if used+4 > w.suffix {
 					break

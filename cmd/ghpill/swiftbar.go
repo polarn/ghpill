@@ -38,7 +38,21 @@ type swiftBarMenu struct {
 	font     string
 	self     string
 	scope    string
+	width    int
+	oneOwner bool
 }
+
+type swiftBarColumns struct {
+	ref  int
+	bots bool
+}
+
+const (
+	swiftBarMaxRef   = 32
+	swiftBarMinTitle = 12
+)
+
+var conventionalType = regexp.MustCompile(`^[a-z]+(\([^)]*\))?!?:\s+`)
 
 var swiftBarBare = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./#~-]+$`)
 
@@ -62,6 +76,76 @@ func swiftBarLink(url string) (string, bool) {
 	}
 	v, ok := swiftBarValue(url)
 	return "href=" + v, ok
+}
+
+func swiftBarTip(s string) (string, bool) {
+	s = strings.NewReplacer(`"`, "'", `\`, "∖").Replace(swiftBarText(s))
+	v, ok := swiftBarValue(s)
+	return "tooltip=" + v, ok
+}
+
+func (m swiftBarMenu) columns(bots bool, secs ...section) swiftBarColumns {
+	c := swiftBarColumns{bots: bots}
+	for _, s := range secs {
+		for _, it := range s.items {
+			c.ref = max(c.ref, len([]rune(it.cols.fullRef(m.oneOwner))))
+		}
+	}
+	c.ref = min(c.ref, swiftBarMaxRef)
+	return c
+}
+
+func (m swiftBarMenu) rowText(it item, cols swiftBarColumns) (text, tip string) {
+	c := it.cols
+	if c.ref == "" && c.title == "" {
+		return it.text, ""
+	}
+	title := c.title
+	if cols.bots {
+		title = conventionalType.ReplaceAllString(title, "")
+	}
+	var state []string
+	for _, s := range c.suffix {
+		state = append(state, s.text)
+	}
+	parts := state
+	hidden := c.teams != "" && cols.bots
+	if c.teams != "" && !cols.bots {
+		parts = append(slices.Clone(state), c.teams)
+	}
+	suffix := ""
+	if len(parts) > 0 {
+		suffix = " · " + strings.Join(parts, " · ")
+	}
+	for _, r := range c.reasons {
+		suffix += " " + glyphNotif
+		if r != "review_requested" {
+			suffix += " " + r
+		}
+	}
+
+	ref := c.fullRef(m.oneOwner)
+	shownRef := clip(ref, cols.ref)
+	room := max(m.width-cols.ref-2-len([]rune(suffix)), swiftBarMinTitle)
+	shownTitle := clip(title, room)
+	text = shownTitle + suffix
+	if cols.ref > 0 {
+		text = pad(shownRef, cols.ref) + "  " + text
+	}
+	if hidden || shownTitle != title || shownRef != ref {
+		more := slices.Clone(state)
+		if c.teams != "" {
+			more = append(more, c.teams)
+		}
+		if len(c.reasons) > 0 {
+			more = append(more, "unread: "+strings.ReplaceAll(strings.Join(c.reasons, ", "), "_", " "))
+		}
+		tip = ref + "  " + c.title
+		if len(more) > 0 {
+			tip += " · " + strings.Join(more, " · ")
+		}
+	}
+	return text, tip
 }
 
 func swiftBarSelf() string {
@@ -116,11 +200,17 @@ func (m swiftBarMenu) action(flag string) (string, bool) {
 	return out + " terminal=false refresh=true", true
 }
 
-func (m swiftBarMenu) rows(depth int, it item) []string {
-	text := it.glyph + " " + it.text
+func (m swiftBarMenu) rows(depth int, it item, cols swiftBarColumns) []string {
+	body, tip := m.rowText(it, cols)
+	text := it.glyph + " " + body
 	var params []string
 	if age := humanAge(it.when); age != "" {
 		params = append(params, "badge="+age)
+	}
+	if tip != "" {
+		if t, ok := swiftBarTip(tip); ok {
+			params = append(params, t)
+		}
 	}
 
 	switch {
@@ -189,6 +279,7 @@ func bulkCount(s section) int {
 const swiftBarDim = "color=#6e6e6e,#9a9a9a " + swiftBarPlain
 
 func printSwiftBar(w io.Writer, m swiftBarMenu) {
+	m.oneOwner = oneOwner(m.sections)
 	fmt.Fprintln(w, swiftBarText(glyphGitHub+" "+m.title)+" | "+m.titleStyle())
 	fmt.Fprintln(w, "---")
 
@@ -201,10 +292,11 @@ func printSwiftBar(w io.Writer, m swiftBarMenu) {
 		}
 	}
 
+	flatCols := m.columns(false, flat...)
 	for _, s := range flat {
 		fmt.Fprintln(w, swiftBarText(strings.ToUpper(s.title))+" | size=10 "+swiftBarDim)
 		for _, it := range s.items {
-			for _, l := range m.rows(0, it) {
+			for _, l := range m.rows(0, it, flatCols) {
 				fmt.Fprintln(w, l)
 			}
 		}
@@ -214,8 +306,9 @@ func printSwiftBar(w io.Writer, m swiftBarMenu) {
 	}
 	for _, s := range bulk {
 		fmt.Fprintln(w, m.line(0, s.title, fmt.Sprintf("badge=%d", bulkCount(s))))
+		cols := m.columns(s.kind == tabBots, s)
 		for _, it := range s.items {
-			for _, l := range m.rows(1, it) {
+			for _, l := range m.rows(1, it, cols) {
 				fmt.Fprintln(w, l)
 			}
 		}

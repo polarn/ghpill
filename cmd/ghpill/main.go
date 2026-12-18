@@ -527,6 +527,7 @@ func main() {
 				title:    swiftBarTitle(len(approved), len(all), len(people), needApproval, failed),
 				sections: pickerSections(cache, swiftbarWidth),
 				font:     swiftbarFont,
+				width:    swiftbarWidth,
 				self:     swiftBarSelf(),
 				scope:    sc.name,
 			})
